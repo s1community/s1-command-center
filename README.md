@@ -140,7 +140,7 @@ That's it. The installer downloads the latest DMG, copies the app to `/Applicati
 
 ```bash
 # pin a specific version
-S1CC_VERSION=v3.0.1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/s1community/s1-command-center/main/installer/install.sh)"
+S1CC_VERSION=v3.1.0 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/s1community/s1-command-center/main/installer/install.sh)"
 
 # install but don't auto-launch
 S1CC_NO_LAUNCH=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/s1community/s1-command-center/main/installer/install.sh)"
@@ -403,6 +403,19 @@ Pure static page reading the public GitHub Releases API — no telemetry shipped
 ## Changelog
 
 Full history, including the releases between v2.2.8 and v2.5.0, is in the [wiki changelog](wiki/Changelog.md).
+
+### v3.1.0 — 2026-11-30
+#### Changed
+- **Migration Validation exports are marked *Operator use only. Do not share.*** — the report (HTML and JSON), the manifest and the PSO ticket comment name the differing items of every scope compared: with **Accounts** ticked, the whole parent account, not only the selected site.
+- **Exports ask first** — **📄 Export Report** and **🧾 Migration Manifest** list what the file will name, with each account's item counts beyond the selected site. **No** is the default.
+- **The PSO ticket comment carries counts, not names**, and is no longer copied to the clipboard; the migration guide's last step says the manifest is internal.
+- **The Full report adds validation results only when you choose to** (default **No**), under a *Check before sharing* banner.
+- **Accounts with a Site filter is called out** on Backup Source, Restore and Migration Validation — the Site field never dropped the parent account.
+- **Save a redacted copy no longer calls the copy shareable** — only secrets are masked; names and email addresses stay.
+#### Fixed
+- **The 500-console-user cap is reported** — *500 of 1,234, capped* in the backup log, the validation summary and every validation export.
+#### Tests
+- 995 total (+33): the operator-only notices, the export confirmation, the counts-only comment, the user cap, the Accounts-with-a-Site warnings, validation opt-in in the Full report, and the redacted-copy and guide wording.
 
 ### v3.0.1 — 2026-11-24
 #### Fixed

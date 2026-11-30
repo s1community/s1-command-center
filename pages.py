@@ -22,7 +22,9 @@ from app import (run_async, LogBox, CARD, GREEN, GREEN_HOVER, ACCENT,
                  _ConsoleProxy, _help_btn, _ToolTip, UI_FONT, MONO_FONT, BRAND,
                  BRAND_HOVER, CARD_ELEVATED, BORDER, NEUTRAL, NEUTRAL_HOVER,
                  TEXT, TEXT_MUTED, TEXT_FAINT, SIDEBAR_BG, CONSOLE_BG)
-from export_utils import export_report
+from export_utils import (export_report, capped_text, compares_an_account,
+                          operator_only_detail, operator_only_notice,
+                          OPERATOR_ONLY_TITLE, validation_export_prompt)
 from s1_api import S1APIError, ENDPOINT_TAG_TYPE
 from config import APP_VERSION
 import migtools
@@ -2248,6 +2250,53 @@ def _describe_restore_scope(scope, total):
     return f"{what} — {count} of {total} backup node(s)"
 
 
+_ACCOUNT_WIDE_KEYS = (("consoleUsers", "console user"),
+                      ("serviceUsers", "service user"),
+                      ("scheduledReports", "scheduled report"))
+
+
+def _account_scope_warning(levels, filters, action):
+    filters = filters or {}
+    if not (levels or {}).get("accounts") or not any(
+            (filters.get(k) or "").strip() for k in ("site", "group")):
+        return ""
+    return (f"Accounts is ticked, so {action} the whole parent account — "
+            "its console users, service users, scheduled reports and every "
+            "other account-level item — not only the site(s) in the Site "
+            "field.")
+
+
+def _restore_account_warning(backup, scope, filters):
+    filters = filters or {}
+    if not any((filters.get(k) or "").strip() for k in ("site", "group")):
+        return ""
+    names = []
+    for i in scope.get("indices") or []:
+        node = backup[i]
+        if node.get("type") != "account":
+            continue
+        name = _node_scope_names(node)[0] or str(node.get("path") or "?")
+        data = node.get("data") or {}
+        bits = [f"{len(data[k]):,} {word}{'' if len(data[k]) == 1 else 's'}"
+                for k, word in _ACCOUNT_WIDE_KEYS
+                if isinstance(data.get(k), list) and data[k]]
+        names.append(f"'{name}'" + (f" ({', '.join(bits)})" if bits else ""))
+    if not names:
+        return ""
+    return ("Accounts is ticked, so this also restores the whole account "
+            f"{', '.join(names)} — its users, service users, scheduled "
+            "reports, exclusions and settings — not only the site(s) you "
+            "picked. Untick Accounts to restore only the site(s).")
+
+
+def _capped_total(items, total):
+    try:
+        total = int(total or 0)
+    except (TypeError, ValueError):
+        return 0
+    return total if isinstance(items, list) and total > len(items) else 0
+
+
 def _node_item_count(node) -> int:
     """How many settings items a backup node carries — what the restore's
     comparison window shows beside each scope."""
@@ -3962,6 +4011,10 @@ class BackupPage(ctk.CTkFrame):
             "site": self.site_filter.get().strip(),
             "group": self.group_filter.get().strip(),
         }
+        warning = _account_scope_warning(levels, filters,
+                                         "this scheduled backup also reads")
+        if warning:
+            cli_log(f"⏰ {warning}", "warning")
         folder = os.path.join(os.path.expanduser("~"), ".s1-command-center",
                               "scheduled-backups")
         os.makedirs(folder, exist_ok=True)
@@ -4226,6 +4279,15 @@ class BackupPage(ctk.CTkFrame):
                     "global-level configuration.\n\n"
                     "Are you sure you want to include Global?"):
                 return
+        warning = _account_scope_warning(
+            levels, {"site": self.site_filter.get(),
+                     "group": self.group_filter.get()},
+            "this backup also reads")
+        if warning and not messagebox.askyesno(
+                "⚠️ Whole account included",
+                f"{warning}\n\nUntick Accounts to back up only the "
+                "site(s).\n\nInclude the whole account?", icon="warning"):
+            return
 
         path = filedialog.asksaveasfilename(
             defaultextension=".json",
@@ -4552,6 +4614,11 @@ class BackupPage(ctk.CTkFrame):
                 for rname, rval in self._last_results:
                     self._operation_log.append(
                         f"  {rname}: {rval}")
+                if data.get("consoleUsersTotal"):
+                    self._operation_log.append(
+                        f"  ⚠ users: {len(data.get('consoleUsers') or []):,} "
+                        f"of {data['consoleUsersTotal']:,}, capped — the "
+                        f"backup holds only those")
             except Exception as exc:
                 e_msg = str(exc)[:60]
                 ui(lambda n=nid, m=e_msg: pt.set_error(n, m))
@@ -4863,8 +4930,17 @@ class BackupPage(ctk.CTkFrame):
 
         # ── Console (human) users ──
         if "console_users" in elements and scope_type == "account":
-            _fetch("consoleUsers", "users", api.get_users,
-                   params={"accountIds": scope_id}, max_items=500)
+            seen = {}
+            users = _fetch("consoleUsers", "users", api.get_users,
+                           params={"accountIds": scope_id}, max_items=500,
+                           progress_cb=lambda _n, total: seen.update(
+                               total=total))
+            capped = _capped_total(users, seen.get("total"))
+            if capped:
+                data["consoleUsersTotal"] = capped
+                cli_log(f"Console users: {len(users):,} of {capped:,}, "
+                        f"capped — the console returned only the first "
+                        f"{len(users):,}.", "warning")
 
         # ── Gateways ──
         # No gateway route exists (see S1API.GATEWAYS_UNSUPPORTED). Say so
@@ -5684,10 +5760,13 @@ class RestorePage(ctk.CTkFrame):
             command=self._export_redacted, width=180, height=28)
         self._redact_btn.grid(row=0, column=1, padx=(10, 0))
         _ToolTip(self._redact_btn,
-                 "Save a sanitised copy of the loaded backup with all secrets "
-                 "(SMTP/AD/SSO/syslog passwords, tokens, keys) masked — safe "
-                 "to attach to a ticket or share. Share that copy, never the "
-                 "original, which is left untouched.")
+                 "Save a copy of the loaded backup with its secrets "
+                 "(SMTP/AD/SSO/syslog passwords, tokens, keys) masked. Only "
+                 "secrets are masked: names, email addresses and every other "
+                 "value stay as they are, for every scope in the backup — "
+                 "including the whole parent account if the backup has one. "
+                 "Check it for other customers' data before sharing it. The "
+                 "original is left untouched.")
         self._secret_row.grid_remove()
 
     def _build_scope_card(self):
@@ -6567,9 +6646,12 @@ class RestorePage(ctk.CTkFrame):
                 f"({count} secret(s) masked)", "success")
         messagebox.showinfo(
             "Redacted Copy Saved",
-            f"Saved a shareable copy with {count} secret value(s) masked:\n"
-            f"{path}\n\nNote: this redacted file is for sharing only — it "
-            f"cannot be used to restore those secrets.")
+            f"Saved a copy with {count} secret value(s) masked:\n{path}\n\n"
+            f"Only secrets are masked. Names, email addresses and every "
+            f"other value are unchanged, for every scope in the backup — "
+            f"including the whole parent account if the backup has one. "
+            f"Check it for other customers' data before sharing it.\n\n"
+            f"This copy cannot be used to restore those secrets.")
 
     # ── Snapshot / rollback ───────────────────────────────────────────────
     def _snapshots_dir(self):
@@ -7409,6 +7491,8 @@ class RestorePage(ctk.CTkFrame):
             messagebox.showwarning("Check the restore scope", problem)
             return
         scope_line = _describe_restore_scope(scope, len(self.backup_data))
+        account_note = _restore_account_warning(self.backup_data, scope,
+                                                scope_filters)
         target = self._console_var.get()
         if confirm is None:
             confirm = not auto
@@ -7440,16 +7524,19 @@ class RestorePage(ctk.CTkFrame):
                        if levels.get("global") else "") + "."
                     if getattr(self, "_dest_empty", False) else
                     f"This will OVERWRITE settings on the {target} console.")
+            note = f"⚠ {account_note}\n\n" if account_note else ""
             if not messagebox.askyesno(
                     "⚠️ Confirm Restore",
                     f"{lead}\n\n"
-                    f"Restoring: {scope_line}\n\n{unattended}"
+                    f"Restoring: {scope_line}\n\n{note}{unattended}"
                     "This is potentially destructive. Only do this on a target "
                     "you intend to configure.\n\nProceed?"):
                 return
         if auto:
             cli_log(f"⚡ Auto Restore — no prompts, on {target}. "
                     f"Restoring: {scope_line}", "cmd")
+            if account_note:
+                cli_log(f"⚠ {account_note}", "warning")
 
         elements = [k for k, v in self.restore_vars.items() if v.get()]
         import time as _time
@@ -10850,7 +10937,7 @@ class RestorePage(ctk.CTkFrame):
         export_gap_csv(self._build_gap_report(),
                        default_name=self._gap_default_name())
 
-    def _full_report_inputs(self):
+    def _full_report_inputs(self, include_validation=False):
         current = {"meta": dict(getattr(self, "_report_meta", {}) or {}),
                    "nodes": list(getattr(self, "_report_nodes", []) or []),
                    "ledger": list(getattr(self, "_item_ledger", []) or []),
@@ -10858,7 +10945,8 @@ class RestorePage(ctk.CTkFrame):
         validation = None
         pages_map = getattr(self.app, "pages", None) or {}
         vp = pages_map.get("Migration Validation")
-        if vp is not None and getattr(vp, "_results", None):
+        if (include_validation and vp is not None
+                and getattr(vp, "_results", None)):
             validation = {"results": list(vp._results),
                           "meta": dict(getattr(vp, "_meta", {}) or {})}
         try:
@@ -10895,6 +10983,21 @@ class RestorePage(ctk.CTkFrame):
                 "Run a restore first — the full report is built from the "
                 "backup and the restore that used it.")
             return
+        vp = (getattr(self.app, "pages", None) or {}).get(
+            "Migration Validation")
+        if (vp is not None and getattr(vp, "_results", None)
+                and messagebox.askyesno(
+                    "Include the validation results?",
+                    "This session has Migration Validation results. Adding "
+                    "them puts a Validation tab in this report that names "
+                    "the differing items of every scope the validation "
+                    "compared — including the whole parent account if "
+                    "Accounts was compared, not only the restored "
+                    "site(s).\n\nLeave them out of anything going to a "
+                    "customer unless you have checked them for other "
+                    "customers' data.\n\nInclude the validation results?",
+                    icon="warning", default="no")):
+            inputs = self._full_report_inputs(include_validation=True)
         try:
             report = build_migration_report(
                 explain=explain_error, summarize=_summarize_node_payload,
@@ -11622,6 +11725,15 @@ class ValidationPage(ctk.CTkFrame):
         dst_site = self._dst_site.get().strip() or src_site
         src_filters = {"account": src_acct, "site": src_site, "group": group}
         dst_filters = {"account": dst_acct, "site": dst_site, "group": group}
+        warning = _account_scope_warning(levels, src_filters,
+                                         "this validation also compares")
+        if warning and not messagebox.askyesno(
+                "⚠️ Whole account included",
+                f"{warning} Its exported report and manifest name that "
+                "account's differing items.\n\nUntick Accounts to compare "
+                "only the site(s).\n\nCompare the whole account too?",
+                icon="warning"):
+            return
         self._cancelled = False
         self._results = []
         self._meta = {}
@@ -11658,10 +11770,14 @@ class ValidationPage(ctk.CTkFrame):
                             f"{diffnodes + missing} node(s) — see below.")
             scroll_hint = ("   ↓ scroll the list below for every node"
                            if n > 2 else "")
+            capped = self._meta.get("capped") or []
+            cap_note = "".join(f"\n⚠ {capped_text(c, _cat_label)}"
+                               for c in capped)
             self._summary_lbl.configure(
                 text=f"{verdict}\nCompared {n} node(s):  "
                      f"{identical} identical  ·  {diffnodes} with differences "
-                     f"·  {missing} missing on destination.{scroll_hint}",
+                     f"·  {missing} missing on destination.{scroll_hint}"
+                     f"{cap_note}",
                 text_color=(GREEN if (diffnodes == 0 and missing == 0)
                             else WARN))
             self._status_lbl.configure(text="Done", text_color=GREEN)
@@ -11671,6 +11787,8 @@ class ValidationPage(ctk.CTkFrame):
                 state="normal" if self._results else "disabled")
             cli_log(f"Validation: {identical}/{n} identical, "
                     f"{diffnodes} differ, {missing} missing.", "success")
+            for c in capped:
+                cli_log(f"⚠ {capped_text(c, _cat_label)}", "warning")
             self.app.log_audit(
                 "validate", nodes=n, identical=identical,
                 differing=diffnodes, missing=missing)
@@ -11742,6 +11860,7 @@ class ValidationPage(ctk.CTkFrame):
             return dst_index.get(keyof(sn["type"], a, s, nm))
 
         results = []
+        capped = []
         total = len(src_nodes)
         for i, sn in enumerate(src_nodes):
             if self._cancelled:
@@ -11763,6 +11882,14 @@ class ValidationPage(ctk.CTkFrame):
                                             reader=reader)
             dst_data = _fetch_dest_snapshot(dst_api, sn["type"], dst_id,
                                             reader=reader)
+            for side, side_data in (("source", src_data),
+                                    ("destination", dst_data)):
+                if side_data.get("consoleUsersTotal"):
+                    capped.append({
+                        "path": sn["path"], "element": "console_users",
+                        "side": side,
+                        "returned": len(side_data.get("consoleUsers") or []),
+                        "total": side_data["consoleUsersTotal"]})
             src_sum = _summarize_node_payload(src_data)
             dst_sum = _summarize_node_payload(dst_data)
             dst_by = {c: (cnt, names) for c, cnt, names in dst_sum}
@@ -11852,6 +11979,7 @@ class ValidationPage(ctk.CTkFrame):
             "src_filters": src_filters,
             "dst_filters": dst_filters,
             "cancelled": self._cancelled,
+            "capped": capped,
         }
         return {"results": results, "meta": meta}
 
@@ -11947,11 +12075,21 @@ class ValidationPage(ctk.CTkFrame):
                 anchor="w").pack(fill="x", padx=16, pady=(0, 8))
 
     # ── Export ──────────────────────────────────────────────────────────
+    def _confirm_validation_export(self):
+        return messagebox.askyesno(
+            "⚠️ Operator use only",
+            validation_export_prompt(self._results,
+                                     self._meta.get("capped"),
+                                     cat_label=_cat_label),
+            icon="warning", default="no")
+
     def _export_report(self):
         if not self._results:
             cli_log("Run a validation first.", "warning")
             return
-        from export_utils import _CSS, _REPORT_JS, _open_path
+        if not self._confirm_validation_export():
+            return
+        from export_utils import _CSS, _REPORT_JS, _esc, _open_path
 
         meta, res = self._meta, self._results
         n = len(res)
@@ -11991,6 +12129,23 @@ class ValidationPage(ctk.CTkFrame):
                 <td style="color:#e0e0e0; border:none;">account: {meta.get('dst_filters',{}).get('account') or 'all'} &bull; site: {meta.get('dst_filters',{}).get('site') or 'all'}</td></tr>
           </table>
         </div>"""
+
+        notice_html = (
+            '<div style="background:#3b0d1e; border:2px solid #e94560; '
+            'border-radius:12px; padding:16px 24px; margin-bottom:24px; '
+            'color:#ffd6dc; font-size:15px;">'
+            f'<b>⚠ {OPERATOR_ONLY_TITLE}</b> '
+            f'{operator_only_detail(compares_an_account(res))}</div>')
+        capped_lis = "".join(
+            f'<li>{_esc(capped_text(c, _cat_label))}</li>'
+            for c in meta.get("capped") or [])
+        if capped_lis:
+            notice_html += (
+                '<div style="background:#3a2a0b; border:1px solid #fdcb6e; '
+                'border-radius:12px; padding:14px 24px; margin-bottom:24px; '
+                'color:#ffe08a;"><b>⚠ Incomplete comparison</b>'
+                f'<ul style="margin:6px 0 0 18px; padding:0;">{capped_lis}'
+                '</ul></div>')
 
         # node status table
         node_rows = ""
@@ -12088,6 +12243,7 @@ class ValidationPage(ctk.CTkFrame):
   <div class="meta">Generated {now} &bull; {n} nodes compared
     &bull; {identical} identical &bull; {diffnodes + missing} with issues</div>
 </div>
+{notice_html}
 {stats_html}
 {info_html}
 {node_table}
@@ -12107,7 +12263,10 @@ class ValidationPage(ctk.CTkFrame):
         ext = os.path.splitext(path)[1].lower()
         if ext == ".json":
             with open(path, "w", encoding="utf-8") as f:
-                json.dump({"meta": meta, "results": res}, f, indent=2,
+                json.dump({"audience": "operator-only",
+                           "notice": operator_only_notice(
+                               compares_an_account(res)),
+                           "meta": meta, "results": res}, f, indent=2,
                           default=str)
         else:
             with open(path, "w", encoding="utf-8") as f:
@@ -12125,6 +12284,8 @@ class ValidationPage(ctk.CTkFrame):
         if not self._results:
             cli_log("Run a validation first.", "warning")
             return
+        if not self._confirm_validation_export():
+            return
         from export_utils import build_migration_manifest, manifest_to_pso_comment
 
         manifest = build_migration_manifest(self._meta, self._results)
@@ -12140,6 +12301,7 @@ class ValidationPage(ctk.CTkFrame):
         if not path:
             return
         ext = os.path.splitext(path)[1].lower()
+        md_path = path
         try:
             if ext == ".md":
                 with open(path, "w", encoding="utf-8") as f:
@@ -12159,16 +12321,13 @@ class ValidationPage(ctk.CTkFrame):
             "path": path, "at": datetime.now(timezone.utc).isoformat(),
             "dest": self._meta.get("dst_url", "")}
 
-        # Copy the PSO comment to the clipboard so it can be pasted straight
-        # into the ticket (or handed to the Jira automation).
-        try:
-            self.clipboard_clear()
-            self.clipboard_append(comment)
-        except Exception:
-            pass
+        saved = (f"PSO ticket comment saved to:\n{path}" if md_path == path
+                 else f"Migration manifest saved to:\n{path}\n\nThe PSO "
+                      f"ticket comment was saved next to it:\n"
+                      f"{os.path.basename(md_path)}")
         cli_log(f"Migration manifest exported → {os.path.basename(path)} "
-                f"(PSO comment copied to clipboard)", "success")
+                f"— {OPERATOR_ONLY_TITLE}", "success")
         messagebox.showinfo(
             "Manifest Exported",
-            f"Migration manifest saved to:\n{path}\n\n"
-            f"The PSO ticket comment was copied to your clipboard.")
+            f"{saved}\n\n{OPERATOR_ONLY_TITLE} Never attach these files to "
+            f"the customer case or paste the comment into it.")

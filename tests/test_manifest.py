@@ -98,5 +98,6 @@ def test_pso_comment_flags_differences():
     c = manifest_to_pso_comment(build_migration_manifest(_META, _dirty_results()))
     assert "review needed" in c
     assert "Items needing attention" in c
-    assert "RuleA" in c
+    assert "RuleA" not in c and "RuleB" not in c
+    assert "star_rules: 5 → 3 (2 missing on dest)" in c
     assert "Acme/Branch" in c  # missing scope is called out

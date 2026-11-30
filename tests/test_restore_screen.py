@@ -204,6 +204,25 @@ def test_an_empty_destination_is_named_in_the_confirmation(monkeypatch):
     assert "OVERWRITE" not in asked[0] and "FAO-TEST" in asked[0]
 
 
+def test_a_site_restore_with_accounts_ticked_names_the_account(monkeypatch):
+    page, asked = _start(monkeypatch, [True], auto=False)
+    assert len(asked) == 1 and page.started
+    assert ("⚠ Accounts is ticked, so this also restores the whole account "
+            "'FAO'") in asked[0]
+
+
+def test_unticking_accounts_drops_the_account_warning(monkeypatch):
+    asked = []
+    monkeypatch.setattr(pages.messagebox, "askyesno",
+                        lambda _t, message, **_k: asked.append(message) or True)
+    monkeypatch.setattr(pages, "run_async", lambda *a, **kw: None)
+    page = Starter()
+    page.restore_level_vars["accounts"] = _Var(False)
+    page._start_restore(auto=False)
+    assert len(asked) == 1 and "Accounts is ticked" not in asked[0]
+    assert page.started
+
+
 # ── the screen itself (real widgets) ───────────────────────────────────
 
 def _run_inline(_widget, fn, done=None, err=None):

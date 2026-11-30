@@ -1084,8 +1084,8 @@ def _recommendations(report):
     if validation is None:
         add("medium", "Validate the destination against the source",
             "Run Migration Validation (a live source ↔ destination "
-            "comparison), then export this report again — it adds a "
-            "Validation tab.")
+            "comparison) if it hasn't run. Exporting this report again "
+            "then offers to add its results as a Validation tab.")
     elif validation["stale"]:
         add("medium", "Re-run Migration Validation",
             "The validation results on file were produced before this "
@@ -1158,7 +1158,7 @@ def _sources(report, progress, ledger):
         {"name": "Migration validation",
          "present": bool(report["validation"]),
          "detail": ("included" if report["validation"]
-                    else "not run in this session")},
+                    else "not included in this report")},
     ]
 
 
@@ -3061,7 +3061,12 @@ def _names_text(names, limit=10):
 
 def _panel_validation(r):
     v = r["validation"]
-    parts = []
+    parts = [_banner(
+        "warn", "<b>Check before sharing.</b> This tab names the differing "
+        "items of every scope the validation compared — including the whole "
+        "parent account if it was compared, not only the restored site(s). "
+        "Check it for other customers' data before this report goes to "
+        "anyone outside the team.")]
     if v["stale"]:
         parts.append(_banner(
             "warn", "<b>These results predate the restore.</b> Migration "

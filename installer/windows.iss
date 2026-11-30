@@ -7,7 +7,7 @@
 #define AppURL        "https://github.com/s1community/s1-command-center"
 #define AppExeName    "S1 Command Center.exe"
 #ifndef AppVersion
-  #define AppVersion  "3.0.1"
+  #define AppVersion  "3.1.0"
 #endif
 
 [Setup]

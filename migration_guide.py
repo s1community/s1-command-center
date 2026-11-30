@@ -92,10 +92,11 @@ STEPS = (
          "check-in.",
          "click ▶ Migrate",
          "Agents migrated"),
-    Step("manifest", "Manifest & close the ticket", "Manifest & ticket",
-         "Migration Validation",
-         "Click 🧾 Migration Manifest. The PSO ticket comment is copied to "
-         "your clipboard.",
+    Step("manifest", "Manifest & close the PSO ticket",
+         "Manifest (internal)", "Migration Validation",
+         "Click 🧾 Migration Manifest. It saves the manifest and the PSO "
+         "ticket comment for the internal PSO ticket — operator use only, "
+         "never for the customer case.",
          "click 🧾 Migration Manifest",
          "Manifest exported"),
 )

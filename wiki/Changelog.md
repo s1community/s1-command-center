@@ -1,5 +1,21 @@
 # Changelog
 
+## v3.1.0 — 2026-11-30
+
+### Changed
+- **Migration Validation exports say who they are for.** The validation report (HTML and JSON), the migration manifest and the PSO ticket comment name the differing items of every scope compared — and with **Accounts** ticked that is the whole parent account, not only the site you picked. On a shared account that includes other tenants' console users, service users and scheduled reports, and nothing in the files said so. Each one now carries *Operator use only. Do not share.* — a red banner at the top of the HTML report, `"audience": "operator-only"` and a `notice` in the JSON and the manifest, the same line under the comment's headline — and adds *including the entire parent account, not only the selected site* when an account was compared.
+- **A validation export asks before it is saved.** **📄 Export Report** and **🧾 Migration Manifest** first list what the file will name: the scopes compared and, for every account, the item counts that reach past the selected site (*Scheduled reports: 120, Console users: 87, …*). **No** is the default, and saves nothing.
+- **The PSO ticket comment carries counts, not names** — *console_users: 87 → 2 (85 missing on dest)*. The names stay in the manifest JSON, for the operator. The comment is no longer copied to the clipboard: it is saved next to the manifest, and the message after saving says never to attach either file to the customer case or paste the comment into it. The migration guide's last step is now *Manifest & close the PSO ticket* and says the same.
+- **The Full report leaves validation out unless you add it.** It used to fold in any validation run of the session, item names included. Exporting now asks first (default **No**); when added, the Validation tab opens with *Check before sharing*.
+- **Accounts with a Site filter is called out.** The Site (or Group) field narrows sites and groups — it never dropped the parent account while **Accounts** was ticked, so a backup, restore or validation of one site also read or wrote its whole account. Backup Source and Migration Validation now ask first; the restore confirmation names the account and the console users, service users and scheduled reports it brings along. Untick **Accounts** to keep the run to the site. Scheduled backups and unattended restores, which can't stop to ask, log it.
+- **Save a redacted copy says what it masks.** Only secrets — passwords, tokens, keys. Names, email addresses and every other value are unchanged, for every scope in the backup. The tooltip and the confirmation no longer call the copy shareable; they say to check it for other customers' data before sharing it.
+
+### Fixed
+- **The 500-console-user cap is no longer silent.** Only the first 500 users of an account are read, and the console's own total was thrown away, so nothing showed that the list was cut short. The total is kept now: *Console users: 500 of 1,234, capped* is logged by the backup, shown in the validation summary and the export confirmation, and listed in the report (*Incomplete comparison*), the manifest (`capped`) and the PSO comment.
+
+### Tests
+- 995 total (+33): the operator-only notice on every validation export, and when it names the parent account; the export confirmation and its account-wide counts, and declining it saving nothing; the counts-only PSO comment and no clipboard; the 500-user cap carried from the console's total to every output; the Accounts-with-a-Site warning on Backup Source, Restore (inside its one confirmation) and Migration Validation; validation left out of the Full report unless chosen; the redacted-copy and guide wording.
+
 ## v3.0.1 — 2026-11-24
 
 ### Fixed

@@ -560,6 +560,92 @@ def redact_backup(nodes):
 #  Migration Manifest (for the PSO ticket-closing workflow)
 # ═══════════════════════════════════════════════════════════════════════
 
+OPERATOR_ONLY_TITLE = "Operator use only. Do not share."
+
+
+def operator_only_detail(account_wide: bool = True) -> str:
+    scope = ("Covers every scope compared, including the entire parent "
+             "account, not only the selected site."
+             if account_wide else "Covers every scope compared.")
+    return (f"{scope} Anything sent to a customer must first be checked "
+            "for other customers' data.")
+
+
+def operator_only_notice(account_wide: bool = True) -> str:
+    return f"{OPERATOR_ONLY_TITLE} {operator_only_detail(account_wide)}"
+
+
+def compares_an_account(results) -> bool:
+    return any(isinstance(r, dict) and r.get("type") == "account"
+               for r in results or [])
+
+
+def account_wide_counts(results) -> list:
+    out = []
+    for r in results or []:
+        if not (isinstance(r, dict) and r.get("type") == "account"
+                and r.get("matched")):
+            continue
+        per = []
+        for x in r.get("rows") or []:
+            if not isinstance(x, dict) or x.get("status") != "diff":
+                continue
+            n = len(x.get("missing") or []) + len(x.get("extra") or [])
+            if n:
+                per.append((str(x.get("cat") or "?"), n))
+        if per:
+            per.sort(key=lambda t: (-t[1], t[0]))
+            out.append((str(r.get("path") or "?"), per))
+    return out
+
+
+def _capped_counts(entry) -> tuple:
+    try:
+        return int(entry.get("returned") or 0), int(entry.get("total") or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def capped_text(entry, cat_label=None) -> str:
+    label = cat_label or str
+    got, total = _capped_counts(entry)
+    return (f"{entry.get('path') or '?'} · "
+            f"{label(str(entry.get('element') or '?'))} "
+            f"({entry.get('side') or '?'}): {got:,} of {total:,}, capped — "
+            f"the console returned only the first {got:,}, so the rest "
+            f"were not compared")
+
+
+def validation_export_prompt(results, capped=None, cat_label=None,
+                             limit=8) -> str:
+    label = cat_label or str
+    results = [r for r in results or [] if isinstance(r, dict)]
+    kinds = Counter(r.get("type") for r in results)
+    covered = ", ".join(
+        f"{kinds[k]:,} {k}{'' if kinds[k] == 1 else 's'}"
+        for k in ("global", "account", "site", "group") if kinds.get(k))
+    lines = [operator_only_notice(compares_an_account(results)), "",
+             f"This export names the differing items of every scope "
+             f"compared ({covered or 'none'})."]
+    wide = account_wide_counts(results)
+    if wide:
+        lines += ["", "From the whole account, not only the selected "
+                      "site(s):"]
+        for path, per in wide:
+            shown = ", ".join(
+                f"{label(cat).replace(' (present?)', '')}: {n:,}"
+                for cat, n in per[:limit])
+            if len(per) > limit:
+                shown += f", +{len(per) - limit:,} more"
+            lines.append(f"• {path}  {shown}")
+    capped = [c for c in capped or [] if isinstance(c, dict)]
+    if capped:
+        lines.append("")
+        lines += [f"⚠ {capped_text(c, label)}" for c in capped]
+    lines += ["", "Save it anyway?"]
+    return "\n".join(lines)
+
+
 def build_migration_manifest(meta: dict, results: list[dict]) -> dict:
     """Turn a Migration Validation result set (meta + results, the structure
     produced by ValidationPage._run_validation) into a structured, portable
@@ -614,6 +700,8 @@ def build_migration_manifest(meta: dict, results: list[dict]) -> dict:
         "tool": "S1 Command Center",
         "kind": "migration-manifest",
         "version": 1,
+        "audience": "operator-only",
+        "notice": operator_only_notice(compares_an_account(results)),
         "generatedAt": meta.get("when"),
         "source": meta.get("src_url"),
         "destination": meta.get("dst_url"),
@@ -630,6 +718,8 @@ def build_migration_manifest(meta: dict, results: list[dict]) -> dict:
             "totalDifferences": total_diffs,
             "status": status,
         },
+        "capped": [dict(c) for c in meta.get("capped") or []
+                   if isinstance(c, dict)],
         "nodes": nodes,
     }
 
@@ -662,8 +752,11 @@ def manifest_to_pso_comment(manifest: dict) -> str:
                  f"site: {src_scope.get('site') or 'all'}")
     levels = ", ".join(m.get("levels", [])) or "—"
 
+    notice = m.get("notice") or operator_only_notice()
     lines = [
         headline,
+        "",
+        notice.replace(OPERATOR_ONLY_TITLE, f"**{OPERATOR_ONLY_TITLE}**", 1),
         "",
         "**Migration Summary**",
         f"- **Source:** {m.get('source') or '?'}",
@@ -691,17 +784,22 @@ def manifest_to_pso_comment(manifest: dict) -> str:
             for d in nd.get("differences", []):
                 detail = []
                 if d.get("missing"):
-                    miss = d["missing"]
-                    shown = ", ".join(miss[:8])
-                    if len(miss) > 8:
-                        shown += f" (+{len(miss) - 8} more)"
-                    detail.append(f"missing: {shown}")
+                    detail.append(f"{len(d['missing'])} missing on dest")
                 if d.get("extra"):
                     detail.append(f"{len(d['extra'])} extra on dest")
                 tail = f" ({'; '.join(detail)})" if detail else ""
                 lines.append(
                     f"- `{nd.get('path')}` / {d.get('element')}: "
                     f"{d.get('src')} → {d.get('dst')}{tail}")
+
+    capped = [c for c in m.get("capped") or [] if isinstance(c, dict)]
+    if capped:
+        lines += ["", "**Incomplete comparisons**"]
+        for c in capped:
+            got, total = _capped_counts(c)
+            lines.append(
+                f"- `{c.get('path')}` / {c.get('element')} ({c.get('side')}): "
+                f"{got:,} of {total:,}, capped — the rest were not compared")
 
     return "\n".join(lines)
 
